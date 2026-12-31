@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#050713">
+<title>GESTURE UNIVERSE — AI Hand Control</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#03050d;color:#f3f6ff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+#stage{position:fixed;inset:0}canvas{display:block}
+.top{position:fixed;z-index:3;top:13px;left:13px;right:13px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;pointer-events:none}
+.glass{background:rgba(8,15,31,.76);border:1px solid rgba(124,159,220,.25);box-shadow:0 8px 30px #0005;backdrop-filter:blur(14px);border-radius:15px;padding:10px 13px}
+.logo{direction:ltr;text-align:left}.logo b{font-size:14px;letter-spacing:1.6px;display:block}.logo small{font-size:10px;color:#9eafd1;letter-spacing:.7px}
+.live{text-align:right;min-width:125px}.live small{display:block;color:#9eafd1;font-size:10px}.live strong{font-size:12px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#64748b;margin-left:5px}.dot.on{background:#4df5ae;box-shadow:0 0 10px #4df5ae}
+#hint{position:fixed;z-index:3;left:15px;right:15px;bottom:91px;text-align:center;color:#d4def4;font-size:12px;text-shadow:0 2px 10px #000}
+.controls{position:fixed;z-index:4;bottom:17px;left:12px;right:12px;display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+button{border:1px solid #547ce8;background:linear-gradient(135deg,#3769e9,#5945bf);color:#fff;border-radius:12px;padding:11px 15px;font-size:13px;font-weight:700;box-shadow:0 5px 18px #182b7255}
+button.alt{background:rgba(12,22,43,.9);border-color:#3c4d70}
+#cam{position:fixed;z-index:2;right:12px;bottom:84px;width:94px;height:126px;object-fit:cover;transform:scaleX(-1);border-radius:12px;border:1px solid #6d83b7;opacity:.78;display:none}
+#toast{position:fixed;z-index:5;left:50%;top:76px;transform:translateX(-50%);background:#111d35dd;border:1px solid #40557e;border-radius:20px;padding:7px 13px;font-size:11px;color:#dce8ff;white-space:nowrap;opacity:0;transition:.25s;pointer-events:none}
+#toast.show{opacity:1}
+@media(min-width:700px){#cam{width:150px;height:190px}.top{top:22px;left:22px;right:22px}.controls{bottom:24px}#hint{bottom:91px}}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div class="top">
+ <div class="glass logo"><b>GESTURE UNIVERSE</b><small>AI-POWERED HAND INTERACTION</small></div>
+ <div class="glass live"><small><span id="dot" class="dot"></span> SYSTEM STATUS</small><strong id="status">READY TO START</strong><small id="gesture">No hand detected</small></div>
+</div>
+<div id="toast"></div>
+<div id="hint">شغّل الكاميرا، ثم استخدم إشارات يدك للتحكم بالمشهد</div>
+<video id="cam" playsinline muted></video>
+<div class="controls">
+ <button id="start">تشغيل الكاميرا</button>
+ <button id="next" class="alt">تغيير الشكل</button>
+ <button id="reset" class="alt">إعادة ضبط</button>
+ <button id="preview" class="alt">إخفاء الكاميرا</button>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import {FilesetResolver,GestureRecognizer} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
+const $=s=>document.querySelector(s),video=$('#cam');
+let recognizer=null,stream=null,active=false,lastTime=-1,lastGesture='',shape=0,burst=0,spread=1,targetSpread=1,rotSpeed=.003,targetX=0,targetY=0,zoom=1,targetZoom=1,lastToast=0;
+const names=['SPHERE','GALAXY','HEART','TORUS'];
+const messages=['كرة ضوئية','مجرة دوّارة','قلب من الجسيمات','حلقة طاقة'];
+function toast(t){$('#toast').textContent=t;$('#toast').classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').classList.remove('show'),1400)}
+const scene=new THREE.Scene();scene.fog=new THREE.FogExp2(0x03050d,.025);
+const camera=new THREE.PerspectiveCamera(52,innerWidth/innerHeight,.1,100);camera.position.z=8.2;
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));renderer.setSize(innerWidth,innerHeight);renderer.setClearColor(0x03050d,1);$('#stage').appendChild(renderer.domElement);
+const N=3600,geo=new THREE.BufferGeometry(),pos=new Float32Array(N*3),col=new Float32Array(N*3),base=[],forms=[[],[],[],[]];
+function heartPoint(t,scale){return {x:16*Math.pow(Math.sin(t),3)*scale/16,y:(13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t))*scale/16,z:(Math.random()-.5)*.22}}
+for(let i=0;i<N;i++){
+ let u=Math.random(),v=Math.random(),th=2*Math.PI*u,ph=Math.acos(2*v-1),r=1.75+Math.random()*.32;
+ let x=r*Math.sin(ph)*Math.cos(th),y=r*Math.sin(ph)*Math.sin(th),z=r*Math.cos(ph);
+ base.push([x,y,z]);
+ let arm=(i%5),rad=.25+Math.random()*2.1,a=arm*Math.PI*2/5+rad*2.1;
+ forms[1].push([Math.cos(a)*rad,Math.sin(a)*rad*.48,(Math.random()-.5)*.32]);
+ let h=heartPoint(Math.random()*Math.PI*2,2.05);forms[2].push([h.x,h.y,h.z]);
+ let q=Math.random()*Math.PI*2;forms[3].push([2.05*Math.cos(q),2.05*Math.sin(q), (Math.random()-.5)*.15]);
+ forms[0].push([x,y,z]);pos.set([x,y,z],i*3);
+ let c=new THREE.Color().setHSL(.43+Math.random()*.13,.9,.52+Math.random()*.22);col.set([c.r,c.g,c.b],i*3);
+}
+geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+const points=new THREE.Points(geo,new THREE.PointsMaterial({size:.033,vertexColors:true,transparent:true,opacity:.96,blending:THREE.AdditiveBlending,depthWrite:false}));scene.add(points);
+const halo=new THREE.Mesh(new THREE.TorusGeometry(2.42,.009,8,180),new THREE.MeshBasicMaterial({color:0x64f7c2,transparent:true,opacity:.52}));halo.rotation.x=1.18;scene.add(halo);
+const halo2=new THREE.Mesh(new THREE.TorusGeometry(2.62,.006,8,180),new THREE.MeshBasicMaterial({color:0x8b76ff,transparent:true,opacity:.38}));halo2.rotation.y=1.2;scene.add(halo2);
+const starGeo=new THREE.BufferGeometry(),starPos=[];
+for(let i=0;i<500;i++){starPos.push((Math.random()-.5)*18,(Math.random()-.5)*12,(Math.random()-.5)*9-2)}
+starGeo.setAttribute('position',new THREE.Float32BufferAttribute(starPos,3));
+scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0x7b9dcc,size:.012,transparent:true,opacity:.6})));
+function setShape(s){shape=(s+4)%4;toast('الشكل: '+messages[shape]);}
+function setGesture(g,lm){
+ const p=lm?.[8];
+ if(p){targetX=(.5-p.x)*3.1;targetY=(.5-p.y)*2.1;}
+ if(g==='Open_Palm'){targetSpread=1.32;rotSpeed=.008;targetZoom=1;$('#hint').textContent='كف مفتوح: توسيع المجسم وتحريكه';}
+ else if(g==='Closed_Fist'){targetSpread=.56;rotSpeed=.001;$('#hint').textContent='قبضة مغلقة: ضغط الجسيمات';}
+ else if(g==='Victory'){setShape(1);targetSpread=1.12;rotSpeed=.018;$('#hint').textContent='إشارة النصر: وضع المجرة';}
+ else if(g==='Pointing_Up'){targetSpread=1;rotSpeed=.012;$('#hint').textContent='إصبع واحد: توجيه المجسم';}
+ else if(g==='Thumb_Up'){burst=1.7;targetSpread=1.42;rotSpeed=.014;$('#hint').textContent='إبهام للأعلى: انفجار ضوئي';}
+ else if(g==='ILoveYou'){setShape(2);targetSpread=1;rotSpeed=.01;$('#hint').textContent='إشارة I Love You: تشكيل القلب';}
+ if(g!==lastGesture && g!=='None'){lastGesture=g;$('#gesture').textContent=g.replaceAll('_',' ');}
+}
+async function start(){
+ if(active)return;
+ try{
+  $('#status').textContent='LOADING AI MODEL';toast('جارٍ تحميل نموذج التعرف على اليد…');
+  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  recognizer=await GestureRecognizer.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task',delegate:'GPU'},runningMode:'VIDEO',numHands:1});
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480}}});
+  video.srcObject=stream;await video.play();video.style.display='block';active=true;$('#dot').classList.add('on');$('#status').textContent='CAMERA ACTIVE';$('#hint').textContent='جرّب فتح الكف أو إغلاقه أو إشارة النصر';$('#start').textContent='الكاميرا تعمل';toast('تم تشغيل الكاميرا');
+  detect();
+ }catch(e){$('#status').textContent='START FAILED';$('#hint').textContent='تعذّر التشغيل. تأكد من HTTPS والسماح للمتصفح باستخدام الكاميرا.';toast(e.message||'Camera/model error');}
+}
+function detect(){
+ if(!active)return;
+ if(video.readyState>=2&&video.currentTime!==lastTime){
+  lastTime=video.currentTime;
+  const r=recognizer.recognizeForVideo(video,performance.now());
+  if(r.gestures?.[0]?.[0])setGesture(r.gestures[0][0].categoryName,r.landmarks?.[0]);
+  else{$('#gesture').textContent='No hand detected';lastGesture='';}
+ }
+ requestAnimationFrame(detect);
+}
+function animate(t){
+ requestAnimationFrame(animate);
+ spread+=(targetSpread-spread)*.055;zoom+=(targetZoom-zoom)*.04;
+ points.rotation.y+=rotSpeed;points.rotation.x+=(targetY*.08-points.rotation.x)*.025;
+ points.position.x+=(targetX-points.position.x)*.035;points.position.y+=(targetY-points.position.y)*.035;
+ points.scale.setScalar(zoom);halo.rotation.z-=rotSpeed*.55;halo2.rotation.x+=.002;halo2.rotation.z-=.001;
+ const a=geo.attributes.position.array,form=forms[shape];
+ for(let i=0;i<N;i++){const j=i*3,fx=form[i][0],fy=form[i][1],fz=form[i][2],pulse=1+Math.sin(t*.002+i*.07)*.018,expl=burst*(.5+.5*Math.sin(i*1.7+t*.008));a[j]+=(fx*spread*pulse*(1+expl)-a[j])*.11;a[j+1]+=(fy*spread*pulse*(1+expl)-a[j+1])*.11;a[j+2]+=(fz*spread*pulse*(1+expl)-a[j+2])*.11;}
+ burst*=.94;geo.attributes.position.needsUpdate=true;renderer.render(scene,camera);
+}
+requestAnimationFrame(animate);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+$('#start').onclick=start;$('#next').onclick=()=>setShape(shape+1);
+$('#reset').onclick=()=>{shape=0;targetSpread=1;targetX=targetY=0;targetZoom=1;rotSpeed=.003;burst=0;lastGesture='';$('#gesture').textContent='No hand detected';$('#hint').textContent='تمت إعادة ضبط المشهد';toast('تمت إعادة الضبط');};
+$('#preview').onclick=()=>{video.style.display=video.style.display==='none'?'block':'none';};
+</script>
+</body>
+</html>
