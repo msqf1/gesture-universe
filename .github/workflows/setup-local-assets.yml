@@ -2,6 +2,12 @@
 name: Setup local assets
 
 on:
+  push:
+    branches:
+      - gesture-rift-dev
+    paths:
+      - '.github/workflows/setup-local-assets.yml'
+      - 'scripts/setup-local-assets.sh'
   workflow_dispatch:
 
 permissions:
